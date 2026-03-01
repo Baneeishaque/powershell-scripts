@@ -10,11 +10,28 @@
     in the current folder's .vscode directory. If a first-level folder is a git repository with
     submodules, it will also check each submodule for .vscode/extensions.json files.
 
+    The script handles the following VS Code extensions.json structure:
+    - recommendations: Array of recommended extension IDs
+    - unwantedRecommendations: Array of extension IDs to avoid
+
+    Features:
+    - Intelligent deduplication with priority-based conflict resolution
+    - Unwanted recommendations filtering
+    - Git submodule support
+    - Cross-platform compatibility (Windows PowerShell 5.1+ and PowerShell Core 7+)
+    - Comprehensive error handling and validation
+
 .PARAMETER SourcePath
     The path to search for first-level directories. Defaults to parent of current directory.
 
 .PARAMETER OutputPath
     The path where the consolidated extensions.json should be created. Defaults to current directory.
+
+.PARAMETER Force
+    Overwrite existing extensions.json file without prompting.
+
+.PARAMETER Quiet
+    Suppress non-essential output messages.
 
 .EXAMPLE
     .\Consolidate-VSCodeExtensions.ps1
@@ -24,10 +41,15 @@
     .\Consolidate-VSCodeExtensions.ps1 -SourcePath "C:\Projects" -OutputPath "C:\Projects\MyRepo"
     Consolidates extensions.json files from C:\Projects first-level directories into MyRepo.
 
+.EXAMPLE
+    .\Consolidate-VSCodeExtensions.ps1 -Force -Quiet
+    Consolidates extensions with forced overwrite and minimal output.
+
 .NOTES
     Compatible with Windows PowerShell 5.1+ and PowerShell Core 7+
     Creates .vscode directory if it doesn't exist
-    Removes duplicates from arrays
+    Removes duplicates from arrays with intelligent priority handling
+    Filters unwanted recommendations
     Uses Common-Utils.ps1 for reusable functions
 #>
 
@@ -37,7 +59,13 @@ param(
     [string]$SourcePath = (Split-Path -Parent (Get-Location).Path),
 
     [Parameter(Mandatory = $false)]
-    [string]$OutputPath = (Get-Location).Path
+    [string]$OutputPath = (Get-Location).Path,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Force,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Quiet
 )
 
 # Import common utilities
@@ -46,14 +74,18 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 
 # Main execution
 try {
-    Write-Message "=== VS Code Extensions Consolidator ===" "Magenta"
-    Write-Message "Source Path: $SourcePath" "Gray"
-    Write-Message "Output Path: $OutputPath" "Gray"
-    Write-Message " " "White"
+    if (-not $Quiet) {
+        Write-Message "=== VS Code Extensions Consolidator ===" "Magenta"
+        Write-Message "Source Path: $SourcePath" "Gray"
+        Write-Message "Output Path: $OutputPath" "Gray"
+        Write-Message " " "White"
+    }
 
     # Find all extensions.json files using utility function with submodule support
-    Write-Message "Searching for .vscode/extensions.json files in first-level directories..." "Cyan"
-    Write-Message "Search path: $SourcePath" "Gray"
+    if (-not $Quiet) {
+        Write-Message "Searching for .vscode/extensions.json files in first-level directories..." "Cyan"
+        Write-Message "Search path: $SourcePath" "Gray"
+    }
 
     $extensionsFiles = @()
 
@@ -66,7 +98,9 @@ try {
     $firstLevelDirs = Get-ChildItem -Path $SourcePath -Directory | Where-Object { !$_.Name.StartsWith('.') }
 
     foreach ($dir in $firstLevelDirs) {
-        Write-Message "Processing directory: $($dir.Name)" "Gray"
+        if (-not $Quiet) {
+            Write-Message "Processing directory: $($dir.Name)" "Gray"
+        }
 
         # Check for extensions.json in the main directory
         $extensionsJsonPath = Join-Path -Path $dir.FullName -ChildPath ".vscode/extensions.json"
@@ -74,23 +108,37 @@ try {
             $extensionsFiles += $extensionsJsonPath
         }
 
-        # If it's a git repository, check for submodules
-        # TODO: Recursively check submodules for extensions.json
+        # If it's a git repository, check for submodules recursively
         if (Test-GitRepository -Path $dir.FullName) {
-            Write-Message "  → Git repository detected, checking for submodules..." "Gray"
+            if (-not $Quiet) {
+                Write-Message "  → Git repository detected, checking for submodules..." "Gray"
+            }
 
             $submodulePaths = Get-GitSubmodulePaths -RepositoryPath $dir.FullName
 
             if ($submodulePaths.Count -gt 0) {
-                Write-Message "  → Found $($submodulePaths.Count) submodule(s)" "Gray"
+                if (-not $Quiet) {
+                    Write-Message "  → Found $($submodulePaths.Count) submodule(s)" "Gray"
+                }
 
                 foreach ($submodulePath in $submodulePaths) {
                     $submoduleName = Split-Path -Leaf $submodulePath
-                    Write-Message "    → Checking submodule: $submoduleName" "Gray"
+                    if (-not $Quiet) {
+                        Write-Message "    → Checking submodule: $submoduleName" "Gray"
+                    }
 
                     $submoduleExtensionsJson = Join-Path -Path $submodulePath -ChildPath ".vscode/extensions.json"
                     if (Test-Path -Path $submoduleExtensionsJson -PathType Leaf) {
                         $extensionsFiles += $submoduleExtensionsJson
+                    }
+
+                    # Recursively check submodules for their own submodules
+                    $nestedSubmodulePaths = Get-GitSubmodulePaths -RepositoryPath $submodulePath
+                    foreach ($nestedSubmodulePath in $nestedSubmodulePaths) {
+                        $nestedSubmoduleExtensionsJson = Join-Path -Path $nestedSubmodulePath -ChildPath ".vscode/extensions.json"
+                        if (Test-Path -Path $nestedSubmoduleExtensionsJson -PathType Leaf) {
+                            $extensionsFiles += $nestedSubmoduleExtensionsJson
+                        }
                     }
                 }
             }
@@ -98,8 +146,10 @@ try {
     }
 
     # Display found files
-    foreach ($file in $extensionsFiles) {
-        Write-Message "Found: $file" "Green"
+    if (-not $Quiet) {
+        foreach ($file in $extensionsFiles) {
+            Write-Message "Found: $file" "Green"
+        }
     }
 
     if ($extensionsFiles.Count -eq 0) {
@@ -107,10 +157,14 @@ try {
         exit 0
     }
 
-    Write-Message "`nFound $($extensionsFiles.Count) extensions.json file(s)" "Green"
+    if (-not $Quiet) {
+        Write-Message "`nFound $($extensionsFiles.Count) extensions.json file(s)" "Green"
+    }
 
     # Read all JSON files
-    Write-Message "Reading JSON files..." "Cyan"
+    if (-not $Quiet) {
+        Write-Message "Reading JSON files..." "Cyan"
+    }
     $jsonObjects = @()
     foreach ($file in $extensionsFiles) {
         $jsonData = Read-JsonFile -FilePath $file
@@ -124,19 +178,14 @@ try {
         exit 0
     }
 
-    # foreach ($jsonObject in $jsonObjects) {
-    #     Write-Message "Found JSON object: $($jsonObject | ConvertTo-Json -Depth 3)" "Gray"
-    # }
-    # exit 0
-
-    # Merge all JSON objects using utility function
-    Write-Message "Consolidating extensions..." "Cyan"
-    $consolidated = Merge-JsonObjects -JsonObjects $jsonObjects
-    Write-Message "Consolidation complete." "Green"
-    # Write-Message "Final merged JSON object: $($consolidated | ConvertTo-Json -Depth 3)" "Gray"
-    # exit 0
-    # TODO: Remove duplicate extensions in multiple categories based on priority
-    # TODO: Check unwanted recommendations of source and don't add item already there
+    # Intelligent consolidation with priority-based deduplication and unwanted recommendations filtering
+    if (-not $Quiet) {
+        Write-Message "Consolidating extensions..." "Cyan"
+    }
+    $consolidated = Merge-VSCodeExtensions -JsonObjects $jsonObjects
+    if (-not $Quiet) {
+        Write-Message "Consolidation complete." "Green"
+    }
 
     # Create output file
     $vscodeDir = Join-Path -Path $OutputPath -ChildPath ".vscode"
@@ -144,23 +193,33 @@ try {
 
     # Create .vscode directory if needed
     if (New-DirectoryIfNotExists -Path $vscodeDir) {
-        Write-Message "Created .vscode directory at: $vscodeDir" "Yellow"
+        if (-not $Quiet) {
+            Write-Message "Created .vscode directory at: $vscodeDir" "Yellow"
+        }
+    }
+
+    # Check if output file exists and handle overwrite protection
+    if ((Test-Path -Path $outputFile -PathType Leaf) -and -not $Force) {
+        Write-Message "Output file already exists: $outputFile" "Yellow"
+        Write-Message "Use -Force parameter to overwrite existing file." "Gray"
+        exit 0
     }
 
     # Write consolidated JSON file
-    # Skip deduplication here because Merge-JsonObjects already deduplicates arrays
     if (Write-JsonFile -Object $consolidated -FilePath $outputFile -SkipDeduplication $true) {
-        Write-Message "`nConsolidated extensions.json created at: $outputFile" "Green"
+        if (-not $Quiet) {
+            Write-Message "`nConsolidated extensions.json created at: $outputFile" "Green"
 
-        # Display summary
-        if ($consolidated.PSObject.Properties.Name -contains "recommendations") {
-            Write-Message "Total recommendations: $($consolidated.recommendations.Count)" "Green"
-        }
-        if ($consolidated.PSObject.Properties.Name -contains "unwantedRecommendations") {
-            Write-Message "Total unwanted recommendations: $($consolidated.unwantedRecommendations.Count)" "Green"
-        }
+            # Display summary
+            if ($consolidated.PSObject.Properties.Name -contains "recommendations") {
+                Write-Message "Total recommendations: $($consolidated.recommendations.Count)" "Green"
+            }
+            if ($consolidated.PSObject.Properties.Name -contains "unwantedRecommendations") {
+                Write-Message "Total unwanted recommendations: $($consolidated.unwantedRecommendations.Count)" "Green"
+            }
 
-        Write-Message "`n=== Consolidation complete! ===" "Magenta"
+            Write-Message "`n=== Consolidation complete! ===" "Magenta"
+        }
     } else {
         Write-Message "Failed to create consolidated extensions file." "Red"
         exit 1

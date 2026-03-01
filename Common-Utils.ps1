@@ -26,6 +26,7 @@
     - Get-GitSubmodulePaths: for getting git submodule directories
     - Get-FilesArray: for listing files in a directory (recursive or not)
     - Resolve-FileNameConflicts: for resolving file name conflicts with suffixes (_2, _3, etc.)
+    - Merge-VSCodeExtensions: for intelligent consolidation of VS Code extensions with priority handling
 #>
 
 # Write message with color support (cross-platform PowerShell compatibility)
@@ -688,4 +689,76 @@ function Resolve-FileNameConflicts {
         }
     }
     return $resolvedNames
+}
+
+# Merge VS Code extensions with intelligent priority-based deduplication and unwanted recommendations filtering
+function Merge-VSCodeExtensions {
+    <#
+    .SYNOPSIS
+        Merges multiple VS Code extensions.json objects with intelligent handling.
+    .DESCRIPTION
+        Consolidates VS Code extensions from multiple sources with the following logic:
+        - Priority order: recommendations > unwantedRecommendations (unwanted takes precedence)
+        - If an extension appears in both categories across different sources, unwantedRecommendations wins
+        - If an extension appears multiple times in the same category, deduplicates
+        - Filters out extensions that are in unwantedRecommendations from all sources
+    .PARAMETER JsonObjects
+        Array of PSCustomObjects representing VS Code extensions.json files.
+    .EXAMPLE
+        Merge-VSCodeExtensions -JsonObjects $extensionsArray
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [PSCustomObject[]]$JsonObjects
+    )
+
+    if ($JsonObjects.Count -eq 0) {
+        return [PSCustomObject]@{
+            recommendations = @()
+            unwantedRecommendations = @()
+        }
+    }
+
+    if ($JsonObjects.Count -eq 1) {
+        return $JsonObjects[0]
+    }
+
+    # Initialize result object
+    $result = [PSCustomObject]@{
+        recommendations = @()
+        unwantedRecommendations = @()
+    }
+
+    # Collect all extensions from all sources
+    $allRecommendations = @()
+    $allUnwantedRecommendations = @()
+
+    foreach ($jsonObject in $JsonObjects) {
+        if ($jsonObject.PSObject.Properties.Name -contains "recommendations") {
+            $allRecommendations += $jsonObject.recommendations
+        }
+        if ($jsonObject.PSObject.Properties.Name -contains "unwantedRecommendations") {
+            $allUnwantedRecommendations += $jsonObject.unwantedRecommendations
+        }
+    }
+
+    # Remove duplicates within each category
+    $uniqueRecommendations = $allRecommendations | Sort-Object -Unique
+    $uniqueUnwantedRecommendations = $allUnwantedRecommendations | Sort-Object -Unique
+
+    # Priority logic: unwantedRecommendations takes precedence
+    # Remove any extension that appears in unwantedRecommendations from recommendations
+    $filteredRecommendations = @()
+    foreach ($extension in $uniqueRecommendations) {
+        if ($extension -notin $uniqueUnwantedRecommendations) {
+            $filteredRecommendations += $extension
+        }
+    }
+
+    # Set the results
+    $result.recommendations = $filteredRecommendations
+    $result.unwantedRecommendations = $uniqueUnwantedRecommendations
+
+    return $result
 }
